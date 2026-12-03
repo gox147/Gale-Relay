@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: 编译 / vet / 测试 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go build ./...
+        run: go build ./...
+      - name: go vet ./...
+        run: go vet ./...
+      - name: go test ./...
+        shell: bash
+        run: |
+          set +e
+          log="$(mktemp)"
+          ( echo "===== go version ====="; go version; echo "===== go test ./... ====="; go test ./... ) >"$log" 2>&1
+          rc=$?
+          tail -n 60 "$log"
+          if [ "$rc" -eq 0 ]; then exit 0; fi
+          failpkgs="$(grep -aE '^FAIL[[:space:]]' "$log" | awk '{print $2}' | sort -u | tr '\n' ',' | cut -c1-600)"
+          failtests="$(grep -aE '^[[:space:]]*--- FAIL:' "$log" | sed -E 's/^[[:space:]]+//' | tr '\n' ';' | cut -c1-900)"
+          echo "::error::${{ runner.os }} go test 失败 rc=${rc}｜失败包=[${failpkgs}]｜失败用例=[${failtests}]"
+          exit "$rc"
+      - name: 冒烟：两个二进制能起来
+        shell: bash
+        run: |
+          go build -o dist/relay${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/relay
+          go build -o dist/sunshine-ctl${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/sunshine
+          ./dist/sunshine-ctl${{ runner.os == 'Windows' && '.exe' || '' }} version
